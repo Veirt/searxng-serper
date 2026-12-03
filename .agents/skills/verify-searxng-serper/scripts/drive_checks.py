@@ -190,14 +190,63 @@ def main() -> int:
         str(sorted((e.get("body") or {}).keys()) for e in html_wire),
     )
 
-    for level in (1, 2):
-        safe = json.loads((artifacts / f"safesearch-{level}.json").read_text(encoding="utf-8"))
-        sent = any(
-            (entry.get("body") or {}).get("q") == f"probe-safesearch-{level}" for entry in wire
+    # --- S8: SafeSearch 1/2 still reaches Serper (no gating, no provider param)
+    def baseline_body(query: str) -> dict[str, object] | None:
+        """Successful baseline wire body for a query of the same category."""
+        for entry in wire:
+            body = entry.get("body") or {}
+            if entry.get("status") == 200 and body.get("q") == query:
+                return dict(body)
+        return None
+
+    # Both categories at both filtered levels; the baseline body is a real
+    # unfiltered request of the same category (default page/locale/filters).
+    safesearch_scenarios = (
+        ("general", 1),
+        ("general", 2),
+        ("images", 1),
+        ("images", 2),
+    )
+    for category, level in safesearch_scenarios:
+        is_images = category == "images"
+        prefix = "safesearch-images" if is_images else "safesearch"
+        query = f"probe-{prefix}-{level}"
+        expected_path = "/images" if is_images else "/search"
+        baseline_query = "probe-images" if is_images else "probe-html"
+        expected = baseline_body(baseline_query)
+        if expected is not None:
+            expected["q"] = query
+
+        safe = json.loads((artifacts / f"{prefix}-{level}.json").read_text(encoding="utf-8"))
+        entries = [e for e in wire if (e.get("body") or {}).get("q") == query]
+        successful = [e for e in entries if e.get("status") == 200]
+        results = safe.get("results", [])
+        serper_results = (
+            all(
+                str(r.get("img_src", "")).startswith("https://fake-serper.test/img/1/")
+                and str(r.get("url", "")).startswith("https://fake-serper.test/page/1/")
+                for r in results
+            )
+            if is_images
+            else all(
+                str(r.get("url", "")).startswith("https://fake-serper.test/web/1/") for r in results
+            )
         )
         check(
-            f"SafeSearch {level} returns no Serper results and makes no provider request",
-            safe.get("results") == [] and not sent,
+            f"SafeSearch {level} ({category}) reaches Serper's {expected_path} and returns results",
+            bool(successful)
+            and all(e["path"] == expected_path for e in successful)
+            and bool(results)
+            and serper_results,
+            f"wire={[(e['path'], e['key'], e['status']) for e in entries]} results={len(results)}",
+        )
+        check(
+            f"SafeSearch {level} ({category}) wire body equals baseline apart from q"
+            " (no invented SafeSearch provider parameter)",
+            expected is not None
+            and bool(entries)
+            and all((e.get("body") or {}) == expected for e in entries),
+            f"expected={expected} got={[e.get('body') for e in entries]}",
         )
 
     # --- S8: HTML rendering --------------------------------------------------

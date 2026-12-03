@@ -51,11 +51,15 @@ curl -kfsS "${BASE_URL}/search?q=probe-tbs-month&categories=general&time_range=m
 curl -kfsS "${BASE_URL}/search?q=probe-tbs-day&categories=general&time_range=day&format=json" \
   -o "${ARTIFACTS_DIR}/timerange-day.json"
 
-step "S8: SafeSearch 1/2 must send nothing upstream"
+step "S8: SafeSearch 1/2 still reaches Serper (general + images, no provider param)"
 curl -kfsS "${BASE_URL}/search?q=probe-safesearch-1&categories=general&safesearch=1&format=json" \
   -o "${ARTIFACTS_DIR}/safesearch-1.json"
 curl -kfsS "${BASE_URL}/search?q=probe-safesearch-2&categories=general&safesearch=2&format=json" \
   -o "${ARTIFACTS_DIR}/safesearch-2.json"
+curl -kfsS "${BASE_URL}/search?q=probe-safesearch-images-1&categories=images&safesearch=1&format=json" \
+  -o "${ARTIFACTS_DIR}/safesearch-images-1.json"
+curl -kfsS "${BASE_URL}/search?q=probe-safesearch-images-2&categories=images&safesearch=2&format=json" \
+  -o "${ARTIFACTS_DIR}/safesearch-images-2.json"
 
 step "S9: HTML rendering"
 curl -kfsS "${BASE_URL}/search?q=probe-html&categories=general" \

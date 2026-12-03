@@ -67,11 +67,10 @@ you want to keep. See [example-settings.yml](example-settings.yml) for an exampl
 query provides them. Pagination and time range are forwarded as well. Exact
 ranking and filter behavior still depends on the provider.
 
-Serper does not document a SafeSearch parameter for these endpoints, and its
-filtering has not been verified. When SearXNG's safe-search level is moderate or
-strict, the plugin returns no Serper results for that query instead of returning
-potentially unfiltered results. With safe search off, results are returned
-normally.
+The plugin shows Serper results at every SearXNG SafeSearch level. Serper's
+public Playground does not show a SafeSearch option for web or image search,
+so the plugin does not forward the setting. Serper results may be unfiltered.
+Other SearXNG engines are unaffected.
 
 The plugin uses SearXNG’s outgoing network configuration. Its transport can
 retry connection failures according to SearXNG’s own policy.

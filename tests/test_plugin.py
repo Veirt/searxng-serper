@@ -52,15 +52,64 @@ def test_invalid_top_level_settings_disable_plugin() -> None:
     assert plugin.config is None
 
 
-@pytest.mark.parametrize("safesearch", [1, 2, "1", "2", "moderate"])
-def test_post_search_skips_queries_requiring_safe_search(safesearch: int | str) -> None:
-    plugin = SXNGPlugin(SimpleNamespace(active=True))
+@pytest.mark.parametrize(
+    ("safesearch", "backend", "field"),
+    [
+        (0, "search", "organic"),
+        (1, "search", "organic"),
+        (2, "search", "organic"),
+        (2, "images", "images"),
+    ],
+)
+def test_post_search_returns_results_at_every_safesearch_level(
+    safesearch: int, backend: str, field: str
+) -> None:
+    calls: list[tuple[str, Mapping[str, str | int]]] = []
 
-    def no_post(*args: object, **kwargs: object) -> HttpResponse:
-        pytest.fail("a filtered query must not reach Serper")
+    def post(
+        url: str,
+        *,
+        json: Mapping[str, str | int],
+        headers: Mapping[str, str],
+        timeout: float,
+    ) -> HttpResponse:
+        calls.append((url, json))
+        if field == "images":
+            return Response(
+                {
+                    "images": [
+                        {
+                            "link": "https://example.test/post",
+                            "imageUrl": "https://example.test/p.png",
+                        }
+                    ]
+                }
+            )
+        return Response({"organic": [{"link": "https://example.test", "title": "Result"}]})
 
-    assert plugin.configure({"api_key": "test"}, environ={}, http_post=no_post)
-    assert plugin.post_search(None, _search(safesearch=safesearch)) == []
+    host = SearxHost(settings={"serper": {"api_key": "test"}}, http_post=post, result_types=None)
+    plugin = SXNGPlugin(SimpleNamespace(active=True), host=host)
+    assert plugin.init(None)
+
+    categories = ["images"] if backend == "images" else ["general"]
+    expected = (
+        [
+            {
+                "template": "images.html",
+                "url": "https://example.test/post",
+                "title": "",
+                "img_src": "https://example.test/p.png",
+                "thumbnail_src": "",
+                "source": "",
+            }
+        ]
+        if field == "images"
+        else [{"url": "https://example.test", "title": "Result", "content": ""}]
+    )
+
+    query = _search(safesearch=safesearch, categories=categories)
+    assert plugin.post_search(None, query) == expected
+    assert calls == [(f"https://google.serper.dev/{backend}", {"q": "test query", "page": 1})]
 
 
 def test_post_search_skips_blank_and_redirected_queries() -> None:

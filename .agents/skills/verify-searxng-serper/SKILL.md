@@ -1,6 +1,6 @@
 ---
 name: verify-searxng-serper
-description: "Verify searxng-serper inside a fresh searxng/searxng:latest Docker container against a fake Serper HTTP server: plugin loading, /config, /search JSON + HTML, pagination (1-based pageno -> page), hl/gl locale split, tbs forwarding, key failover/cooldown, image result fields. Credential-free: fake keys only, no .env, no paid Serper calls."
+description: "Verify searxng-serper inside a fresh searxng/searxng:latest Docker container against a fake Serper HTTP server: plugin loading, /config, /search JSON + HTML, pagination (1-based pageno -> page), hl/gl locale split, tbs forwarding, key failover/cooldown, image result fields, SafeSearch 1/2 pass-through (results still returned, no provider parameter). Credential-free: fake keys only, no .env, no paid Serper calls."
 ---
 
 # Verify `searxng-serper`
@@ -49,14 +49,14 @@ Journeys, in order (each asserts on SearXNG's HTTP responses AND the fake-Serper
 3. `probe-images` — images category hits the fake `/images` endpoint; results carry `img_src`, `thumbnail_src`, `resolution`, `source`, `url`, `title`.
 4. `probe-locale-dech` / `probe-locale-frfr` — `hl` takes the language part only, `gl` takes the region part (`de-CH` -> `hl=de, gl=ch`).
 5. `probe-tbs-month` / `probe-tbs-day` — `time_range` forwarded as Google's `tbs` (`qdr:m`, `qdr:d`).
-6. `probe-safesearch-1/2` — SafeSearch 1/2 sends NO request to Serper and returns empty results (the upstream playground exposes no SafeSearch control).
+6. `probe-safesearch-1/2` / `probe-safesearch-images-1/2` — SafeSearch 1/2 still reaches Serper at the matching backend and returns results; each wire body equals a same-category SafeSearch-0 baseline apart from `q` (no invented SafeSearch provider parameter).
 7. `probe-html` — HTML rendering of Serper results.
 
 Cooldown expiry (a key rejoining the ring) is covered by clock-driven `KeyRing`
 unit tests in `tests/`; the container journeys cover failover and strict
 skip on real HTTP without wall-clock waits.
 
-Assertions live in `scripts/drive_checks.py`; per-scenario evidence lands in `.artifacts/verify-searxng-serper/<run-id>/` (`config.json`, `web-search-*.json`, `image-search.json`, `locale-*.json`, `timerange-*.json`, `fake-server-requests.json`, `searxng-app.log`).
+Assertions live in `scripts/drive_checks.py`; per-scenario evidence lands in `.artifacts/verify-searxng-serper/<run-id>/` (`config.json`, `web-search-*.json`, `image-search.json`, `locale-*.json`, `timerange-*.json`, `safesearch-*.json`, `safesearch-images-*.json`, `fake-server-requests.json`, `searxng-app.log`).
 
 ## Cleanup
 
@@ -75,4 +75,4 @@ One container per run (`verify-sxng-serper-app-<run-id>`), one random loopback p
 - **SearXNG's network layer is HTTPS-only by default** (`searx.network` initializes curl clients with `enable_http: false`): a plugin-side plain-`http://` upstream fails with curl error "Protocol http is disabled". The fake boundary therefore speaks TLS with a per-run CA that the container trusts via `outgoing.verify`.
 - **Key cooldown classes differ**: auth rejections (403) cool down for ~1 hour (`auth_cooldown`), rate limits (429) for `serper.key_cooldown` seconds. Cooldown expiry is covered in the clock-driven tests.
 - `hl`/`gl` are omitted from the wire entirely when `serper.language`/`serper.country` are unset; the fallback values apply only when configured.
-- SafeSearch 1/2 is a deliberate skip, not an error: HTTP 200 with empty results and no upstream request.
+- SafeSearch 1/2 is passed through, not skipped: the plugin still queries Serper and returns results, and it adds no provider-side SafeSearch parameter (Serper's playground exposes none). The checks prove the wire body equals a same-category SafeSearch-0 baseline apart from `q`, and that other engines/global settings are untouched.

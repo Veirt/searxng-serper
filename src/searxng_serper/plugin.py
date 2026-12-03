@@ -232,6 +232,7 @@ class SXNGPlugin(Plugin):
             name="Serper Google results",
             description=(
                 "Fetches Google web or image results from Serper and adds them to SearXNG results."
+                " SearXNG SafeSearch does not apply to these results."
             ),
             preference_section="general",
         )
@@ -341,10 +342,6 @@ def _build_search_request(search: object, config: SerperConfig) -> SearchRequest
 
     raw_query = getattr(search_query, "query", None)
     if not isinstance(raw_query, str) or not raw_query.strip():
-        return None
-
-    # The Serper playground does not expose a SafeSearch control.
-    if getattr(search_query, "safesearch", 0) not in (0, "0"):
         return None
 
     categories = _extract_categories(search_query)
