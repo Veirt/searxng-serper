@@ -1,0 +1,18 @@
+# Example SearXNG settings for the searxng-serper external plugin.
+
+use_default_settings: true
+
+plugins:
+  searxng_serper.plugin.SXNGPlugin:
+    active: true
+
+serper:
+  api_key: "YOUR_SERPER_API_KEY_HERE"  # https://serper.dev/
+  backend: auto
+  timeout: 10.0
+  # language: "en"  # Fallback when the search language is all or auto
+  # country: "us"  # Fallback when the search locale has no region
+  # api_keys:  # Optional: key pool used instead of api_key
+  #   - "YOUR_FIRST_SERPER_API_KEY"
+  #   - "YOUR_SECOND_SERPER_API_KEY"
+  # key_cooldown: 60.0  # Seconds to pause a key after a rate-limit response

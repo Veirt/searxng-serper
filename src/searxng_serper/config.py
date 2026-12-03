@@ -1,0 +1,292 @@
+"""Configuration schema, enums, and boundary parsing for ``searxng_serper``."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import cast
+
+_DEFAULT_LOGGER = logging.getLogger(__name__)
+_KNOWN_CONFIG_KEYS = frozenset(
+    {
+        "api_keys",
+        "api_key",
+        "backend",
+        "timeout",
+        "key_cooldown",
+        "language",
+        "country",
+    }
+)
+
+
+class ConfigError(ValueError):
+    """Raised when Serper plugin configuration violates an invariant."""
+
+
+class Backend(str, Enum):
+    """Supported Serper search backends."""
+
+    SEARCH = "search"
+    IMAGES = "images"
+
+
+class BackendSelection(str, Enum):
+    """Configured backend routing policy for SearXNG queries."""
+
+    AUTO = "auto"
+    SEARCH = "search"
+    IMAGES = "images"
+
+    def resolve(self, categories: Collection[str]) -> Backend:
+        """Resolve the Serper backend for a query's SearXNG categories."""
+        match self:
+            case BackendSelection.AUTO:
+                return Backend.IMAGES if "images" in categories else Backend.SEARCH
+            case BackendSelection.SEARCH:
+                return Backend.SEARCH
+            case BackendSelection.IMAGES:
+                return Backend.IMAGES
+
+
+class TimeRange(str, Enum):
+    """SearXNG time-range filters supported by Serper's Google web and image backends."""
+
+    DAY = "day"
+    WEEK = "week"
+    MONTH = "month"
+    YEAR = "year"
+
+    def to_tbs(self) -> str:
+        """Map a SearXNG time range to Google's ``tbs`` parameter."""
+        match self:
+            case TimeRange.DAY:
+                return "qdr:d"
+            case TimeRange.WEEK:
+                return "qdr:w"
+            case TimeRange.MONTH:
+                return "qdr:m"
+            case TimeRange.YEAR:
+                return "qdr:y"
+
+
+def _is_finite_number(value: object, *, minimum: float, inclusive: bool) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    if not math.isfinite(value):
+        return False
+    return value >= minimum if inclusive else value > minimum
+
+
+def _is_valid_country(value: object) -> bool:
+    if not isinstance(value, str):
+        return False
+    if not value:
+        return True
+    return len(value) == 2 and value.isascii() and value.isalpha() and value.islower()
+
+
+@dataclass(frozen=True, slots=True)
+class SerperConfig:
+    """Validated immutable configuration for the ``searxng_serper`` plugin."""
+
+    api_keys: tuple[str, ...] = field(repr=False)
+    backend: BackendSelection = BackendSelection.AUTO
+    timeout_s: float = 10.0
+    key_cooldown_s: float = 60.0
+    language: str = ""
+    country: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.api_keys or any(not key.strip() for key in self.api_keys):
+            raise ConfigError("at least one non-empty Serper key is required")
+        if len(set(self.api_keys)) != len(self.api_keys):
+            raise ConfigError("api_keys must not contain duplicate keys")
+        if not _is_finite_number(self.timeout_s, minimum=0.0, inclusive=False):
+            raise ConfigError("timeout must be a positive finite number")
+        if not _is_finite_number(self.key_cooldown_s, minimum=0.0, inclusive=True):
+            raise ConfigError("key_cooldown must be a non-negative finite number")
+        if not _is_valid_country(self.country):
+            raise ConfigError("country must be a two-letter lowercase ISO country code")
+
+
+def parse_config(
+    settings_block: Mapping[str, object],
+    environ: Mapping[str, str] | None = None,
+) -> SerperConfig:
+    """Validate and construct a ``SerperConfig`` from SearXNG settings and env."""
+    env = os.environ if environ is None else environ
+
+    return SerperConfig(
+        api_keys=_resolve_api_keys(settings_block, env),
+        backend=_parse_backend(settings_block.get("backend")),
+        timeout_s=_parse_positive_float(settings_block.get("timeout", 10.0), "timeout"),
+        key_cooldown_s=_parse_non_negative_float(
+            settings_block.get("key_cooldown", 60.0), "key_cooldown"
+        ),
+        language=_parse_language(settings_block.get("language")),
+        country=_parse_country(settings_block.get("country")),
+    )
+
+
+def load_config(
+    settings_block: Mapping[str, object],
+    environ: Mapping[str, str] | None = None,
+    *,
+    logger: logging.Logger | None = None,
+) -> SerperConfig | None:
+    """Validate the top-level ``serper:`` settings block for the plugin.
+
+    Return a validated ``SerperConfig`` or log a warning and return ``None``.
+    """
+    log = _DEFAULT_LOGGER if logger is None else logger
+    unknown_keys = sorted(key for key in settings_block if key not in _KNOWN_CONFIG_KEYS)
+    if unknown_keys:
+        log.warning("Ignoring unknown Serper config key(s): %s", ", ".join(unknown_keys))
+
+    try:
+        return parse_config(settings_block, environ=environ)
+    except ConfigError as exc:
+        log.warning("Serper plugin disabled: %s", exc)
+        return None
+
+
+def _resolve_api_keys(
+    settings_block: Mapping[str, object],
+    environ: Mapping[str, str],
+) -> tuple[str, ...]:
+    api_keys = _parse_key_list(settings_block.get("api_keys"), field_name="api_keys")
+    if api_keys:
+        return api_keys
+
+    api_key = _parse_single_key(settings_block.get("api_key"), field_name="api_key")
+    if api_key:
+        return (api_key,)
+
+    env_keys = _parse_json_key_array(
+        environ.get("SERPER_API_KEYS", ""), field_name="SERPER_API_KEYS"
+    )
+    if env_keys:
+        return env_keys
+
+    env_key = _parse_single_key(environ.get("SERPER_API_KEY"), field_name="SERPER_API_KEY")
+    if env_key:
+        return (env_key,)
+
+    raise ConfigError(
+        "missing Serper API key; set serper.api_key, serper.api_keys, SERPER_API_KEY, or SERPER_API_KEYS"
+    )
+
+
+def _as_object_list(value: object) -> list[object] | None:
+    if isinstance(value, (str, bytes, bytearray)) or not isinstance(value, Sequence):
+        return None
+    return list(cast(Sequence[object], value))
+
+
+def _parse_key_list(value: object, *, field_name: str) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    items = _as_object_list(value)
+    if items is None:
+        raise ConfigError(f"{field_name} must be a list of strings")
+    return _normalize_key_items(items, field_name=field_name)
+
+
+def _parse_single_key(value: object, *, field_name: str) -> str:
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ConfigError(f"{field_name} must be a string")
+    return value.strip()
+
+
+def _parse_json_key_array(raw_json: str, *, field_name: str) -> tuple[str, ...]:
+    if not raw_json.strip():
+        return ()
+    try:
+        decoded: object = json.loads(raw_json)
+    except json.JSONDecodeError as exc:
+        raise ConfigError(f"{field_name} must be a valid JSON array of strings") from exc
+
+    items = _as_object_list(decoded)
+    if items is None:
+        raise ConfigError(f"{field_name} must be a JSON array of strings")
+    return _normalize_key_items(items, field_name=field_name)
+
+
+def _normalize_key_items(items: Sequence[object], *, field_name: str) -> tuple[str, ...]:
+    keys: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        if not isinstance(item, str):
+            raise ConfigError(f"{field_name} entries must be strings")
+        key = item.strip()
+        if key and key not in seen:
+            keys.append(key)
+            seen.add(key)
+    return tuple(keys)
+
+
+def _parse_backend(raw: object) -> BackendSelection:
+    if raw is None:
+        return BackendSelection.AUTO
+    if not isinstance(raw, str):
+        raise ConfigError("backend must be auto, search, or images")
+    normalized = raw.strip()
+    if not normalized:
+        return BackendSelection.AUTO
+    try:
+        return BackendSelection(normalized)
+    except ValueError as exc:
+        raise ConfigError("backend must be auto, search, or images") from exc
+
+
+def _parse_positive_float(raw: object, name: str) -> float:
+    value = _parse_float(raw, name)
+    if value <= 0:
+        raise ConfigError(f"{name} must be > 0")
+    return value
+
+
+def _parse_non_negative_float(raw: object, name: str) -> float:
+    value = _parse_float(raw, name)
+    if value < 0:
+        raise ConfigError(f"{name} must be >= 0")
+    return value
+
+
+def _parse_float(raw: object, name: str) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise ConfigError(f"{name} must be a finite number")
+    try:
+        value = float(raw)
+    except (OverflowError, ValueError) as exc:
+        raise ConfigError(f"{name} must be a finite number") from exc
+    if not math.isfinite(value):
+        raise ConfigError(f"{name} must be a finite number")
+    return value
+
+
+def _parse_language(raw: object) -> str:
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ConfigError("language must be a string")
+    return raw.strip().lower().replace("_", "-")
+
+
+def _parse_country(raw: object) -> str:
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        raise ConfigError("country must be a two-letter ISO country code")
+    country = raw.strip().lower()
+    if country and (len(country) != 2 or not country.isascii() or not country.isalpha()):
+        raise ConfigError("country must be a two-letter ISO country code")
+    return country
